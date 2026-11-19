@@ -16,11 +16,11 @@ _Avoid_: Song bench
 ### The board
 
 **Hymn Display Board**:
-The whole installation in one locality: the Top Display, the Bottom Display, and the electronics behind them.
+The whole installation in one locality: the Top Displays, the Bottom Display, and the electronics behind them.
 _Avoid_: Hymn board, the board, the display
 
 **Top Display**:
-The large display facing the sanctuary that shows the song number to the congregation.
+A large display facing the sanctuary that shows the song number to the congregation. A Locality can have two, and both show the same Song Number. "The Top Display" means all of them.
 _Avoid_: Main display, sanctuary display
 
 **Bottom Display**:
