@@ -24,9 +24,18 @@ The original Pico W version, which ran its own open, hidden Wi-Fi hotspot called
 | Ethernet (SPI0) | MISO GP16, CS GP17, SCK GP18, MOSI GP19, RST GP20 |
 | From the Bottom Display | UART0 RX on GP1, 9600 baud, **inverted** |
 | To the Hymn Display Board | UART1 TX on GP4, 9600 baud, **inverted** (GP5 is configured as RX but unused) |
-| Remote Access Switch | Turns the Remote Keypad off. It must be off whenever a Song Leader is on the bench. |
+| Remote Access Switch | Chooses whether bench bytes go through the Remote Keypad. Off: the bench drives the Top Display directly. It must be off whenever a Song Leader is on the bench. |
 
-How the UARTs connect to the Hymn Display Board isn't documented yet, including whether the Remote Keypad sits in the line between the Bottom Display and the Top Display. See [questions for the engineers](docs/questions-for-engineers.md). Until that's answered, assume it does: if the Remote Keypad stops, the bench may stop working too.
+### Wiring
+
+This section comes from the board's schematic, "Display WIFI Distribution Module". That's an earlier revision than the SD700 Rev D boards in use, and it's drawn for a Pico 2 W. Where Rev D may differ, see [question 9](docs/questions-for-engineers.md).
+
+- The Bottom Display's line comes in on pin 2 of CONN1. A MAX232 receiver (U101) turns it into inverted 5 V logic, which goes to GP1 and to pin 1 of P2, a 3-pin selector.
+- P2 pin 2 feeds four MAX232 drivers, one for each output jack (CONN2–CONN5), so every jack carries the same bytes. P2 pin 3 is GP4.
+- With P2 pins 1–2 joined, the bench drives the Top Display directly. With pins 2–3 joined, the Remote Keypad sits in the line and must relay every byte. On Rev D the Remote Access Switch appears to do P2's job, and with it off the bench keypad still works (tested). So with the switch on, the bench reaches the Top Display only while the Remote Keypad is running.
+- GP16–GP21 aren't connected on the board, so the W6100 has them to itself.
+- Inverting both UARTs gives GP4 the same polarity as the bypass path. Keep both inversion flags.
+- SW1 sets the Top Display's brightness in hardware, by picking a tap on a chain of Schottky diodes that drops the display supply. The code plays no part in it.
 
 ## Firmware
 
@@ -78,7 +87,7 @@ Follow the [engineer's setup guide](docs/engineers-setup.md): flash, upload, rec
 
 `main.py` runs three things on one `uasyncio` loop:
 
-- **Network.** It brings up the W6100 with DHCP, using hostname `hymn` (answered as `hymn.local` over mDNS).
+- **Network.** It brings up the W6100 with DHCP, using hostname `hymn` (answered as `hymn.local` over mDNS). Many routers also resolve plain `hymn` from the hostname in the DHCP request, and that has worked on a test network.
 - **Pass-through.** Every byte from the Bottom Display on UART0 is copied unchanged to UART1.
 - **Web server** on port 80:
 
