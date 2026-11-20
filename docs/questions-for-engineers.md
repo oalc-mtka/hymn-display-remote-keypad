@@ -2,11 +2,26 @@
 
 Questions about the Hymn Display Board hardware and firmware that the Remote Keypad code depends on. Answers go into the README (wiring, protocol) or an ADR, and resolve the matching [`needs-info` issues](https://github.com/oalc-mtka/hymn-display-remote-keypad/issues?q=is%3Aopen+label%3Aneeds-info).
 
-1. **Wiring.** What is connected to the Remote Keypad's UART0 RX (GP1) and UART1 TX (GP4)? Does the Remote Keypad sit **in the line** between the Bottom Display and the Top Display? The code copies every byte from UART0 to UART1, which suggests it does.
-2. **Remote Access Switch.** What exactly does it cut? With it off, does the Song Leaders' Bench keypad still reach the Top Display, or does the switch also route the line around the Remote Keypad?
+1. **Wiring.** *Answered by the schematic.* The Remote Keypad reads the bench on GP1 and writes to the Top Display drivers on GP4. Whether it sits in the line depends on the P2 selector, or on Rev D the Remote Access Switch. See [README, "Wiring"](../README.md#wiring).
+2. **Remote Access Switch.** *Answered by the schematic and a bench test.* With the switch off, the bench line goes around the Remote Keypad, straight to the Top Display. Question 9 asks the engineers to confirm the Rev D wiring.
 3. **Bench Display Timeout.** Does the bench firmware run its own 7-minute Display Timeout? (See [ADR 0002](adr/0002-remote-keypad-keeps-its-own-timeout.md).)
 4. **Send key.** The Remote Keypad sends a keypad code for each digit but never sends the Send code (`0x5D`). What does the Bottom Display show as a result, and should it send Send?
 5. **Zero.** Does sending 0 (from the bench) blank the Top Display?
 6. **Overlapping byte values.** Two Top Display segment bytes have the same values as keypad codes: the 7-segment "1" is `0x06`, the same as the Clear key, and "9" is `0x67`, the same as keypad "2". Does any device on the UART1 line read both kinds of byte? If so, how does it tell them apart?
 7. **Sent twice.** Why is every Top Display frame and every blanking sequence sent twice? Is it for reliability, or does the receiver need it?
 8. **Firmware source.** Where is the C firmware source for the Hymn Display Board? Can it go in the repo, or be linked from it?
+9. **Rev D and the schematic.** The schematic we have ("Display WIFI Distribution Module") is an earlier revision than the SD700 Rev D boards. On Rev D:
+   - Is the Remote Access Switch wired like P2, with its three wires on bench data, the driver inputs and GP4?
+   - Does R108 ("Populate Only With No PICO") join bench data to the driver inputs?
+   - Does the switch also touch RUN or the Remote Keypad's power? The [installer's guide](installers-guide.md) and [song leader guide](song-leader-guide.md) say to turn it off and on to restart the Remote Keypad. If it only reroutes the data line, that does nothing, and the guides (and the Remote Access Switch entry in `CONTEXT.md`) need changing.
+   - What are the hand-added parts for? These are the jumper to RUN/RESET, the wire on Pico pin 39 (VSYS), the red wire on the bottom, and the diode fitted in place of the PL1 fuse.
+10. **Bit 7 of the Top Display frame.** Every output jack gets the same bytes, so the wiring can't pick a display. What does bit 7 do? For example, does each Top Display take only the three bytes with its own bit 7 value?
+11. **GP26–GP28 pull-ups.** On the schematic, R108–R110 pull GP26–GP28 up to VSYS (about 4.7 V) through 10 kΩ. We believe the RP2350's ADC pins aren't 5 V-tolerant. Are these resistors fitted on Rev D, and do the P3–P5 inputs still exist?
+12. **Design files.** Can the schematic, and a Rev D schematic or PCB layout if one exists, go in the repo?
+
+## Network scenarios to check
+
+The engineers asked the code review to cover these two cases.
+
+- **The network comes up after the Remote Keypad starts.** It doesn't recover today. `nic.ifconfig('dhcp')` raises `OSError` after about 10 s, nothing catches it, and the program stops. With the switch on, the bench then can't reach the Top Display either. [#1](https://github.com/oalc-mtka/hymn-display-remote-keypad/issues/1) fixes this, and its done-when list includes this case.
+- **The network drops and comes back while it's running.** No code watches the link, so recovery is left to the W6100 driver and lwIP's DHCP client. This is untested. Test two cases: a short unplug, and an unplug longer than the router's DHCP lease. After each, check that the web page loads and the bench still reaches the Top Display.
