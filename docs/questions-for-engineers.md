@@ -18,6 +18,9 @@ Questions about the Hymn Display Board hardware and firmware that the Remote Key
 10. **Bit 7 of the Top Display frame.** Every output jack gets the same bytes, so the wiring can't pick a display. What does bit 7 do? For example, does each Top Display take only the three bytes with its own bit 7 value?
 11. **GP26–GP28 pull-ups.** On the schematic, R108–R110 pull GP26–GP28 up to VSYS (about 4.7 V) through 10 kΩ. We believe the RP2350's ADC pins aren't 5 V-tolerant. Are these resistors fitted on Rev D, and do the P3–P5 inputs still exist?
 12. **Design files.** Can the schematic, and a Rev D schematic or PCB layout if one exists, go in the repo?
+13. **Boot delay.** `main()` sleeps 3 s at boot to "stabilise rails" before anything else runs, so the bench pass-through starts late on every power-up. Is that delay needed? If not, [#5](https://github.com/oalc-mtka/hymn-display-remote-keypad/issues/5) removes it. If it is, the pass-through should start before it.
+14. **Sensing the Remote Access Switch.** Could the Remote Keypad read the switch position, for example on a spare GPIO? With the switch off, the phone page still reports success while the Top Display doesn't change. Knowing the position would let the page say so ([#9](https://github.com/oalc-mtka/hymn-display-remote-keypad/issues/9)).
+15. **Two boards on one network.** Does any Locality have two Hymn Display Boards on the same network? Every Remote Keypad answers as `hymn.local`, so two would clash and each would need its own name.
 
 ## Network scenarios to check
 
