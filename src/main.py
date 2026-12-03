@@ -105,64 +105,90 @@ async def uart_relayer():
             # The 50ms delay is not needed here as it was for debouncing web inputs.
             # The physical keypad is already debounced by its own firmware.
 
+# Deadline for a whole web request: reading it, acting on it and writing the
+# response. A phone on the LAN sends its request in milliseconds. Without a
+# deadline, a client that goes silent holds one of lwIP's 5 TCP connections
+# forever, and once all 5 are held the page stops loading (#2).
+REQUEST_DEADLINE_S = 3
+
 async def handle_web_request(reader, writer):
-    """Handles a single incoming web request."""
-    global timer_active, timer_task
-
+    """Handles a single incoming web request, then closes the connection."""
     try:
-        request_line = await reader.readline()
-        # Read and discard headers
-        while await reader.readline() != b"\r\n":
-            pass
-
-        request_str = request_line.decode('utf-8')
-        addr = writer.get_extra_info('peername')
-        print(f"Client connected from {addr}, request: {request_str.strip()}")
-
-        writer.write('HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n')
-
-        if "GET / " in request_str:
-            await writer.awrite(HTML_CONTENT)
-
-        elif "GET /on?code=" in request_str:
-            try:
-                song_number = protocol.parse_song_number(request_str.split('code=')[1].split(' ')[0])
-            except ValueError:
-                await writer.awrite("Error: Song Number must be 1 to 999.")
-            else:
-                if timer_active and timer_task:
-                    print("New code entered while timer was active. Clearing top display first.")
-                    timer_task.cancel()
-                    clear_top()
-
-                print(f"Sending '{song_number}' to both displays...")
-                send_keypad(protocol.keypad_bytes(song_number))
-                uart1.write(protocol.top_frame(song_number))
-
-                print("Starting 7-minute timer.")
-                timer_active = True
-                timer_task = asyncio.create_task(manage_seven_minute_timer())
-
-                await writer.awrite(f"OK: Sent code {song_number} to display.")
-
-        elif "GET /off" in request_str:
-            print("Received OFF command. Stopping timer and clearing display.")
-            if timer_active and timer_task:
-                timer_task.cancel()
-                clear_top()
-
-            timer_active = False
-            send_keypad(protocol.KEYPAD_CLEAR)
-            await writer.awrite("OK: Sent CLEAR command.")
-
-        else:
-            writer.write('HTTP/1.0 404 Not Found\r\n\r\n')
-            await writer.awrite("Not Found")
-
+        await asyncio.wait_for(serve_web_request(reader, writer), REQUEST_DEADLINE_S)
+    except asyncio.TimeoutError:
+        # Must come before `except Exception`: MicroPython's TimeoutError is an
+        # Exception subclass. Log only: the deadline can pass after the display
+        # was updated and the response written, so don't write anything more.
+        print("Web request timed out. Closing connection.")
     except Exception as e:
         print(f"Error handling web request: {e}")
     finally:
         await writer.aclose()
+
+async def serve_web_request(reader, writer):
+    """Reads one request and responds to it. Runs under REQUEST_DEADLINE_S.
+
+    Don't add a bare `except:` here: it would swallow the cancellation that
+    enforces the deadline.
+    """
+    global timer_active, timer_task
+
+    request_line = await reader.readline()
+    if not request_line:
+        return  # The client closed without sending a request.
+
+    # Read and discard headers. readline() returns b"" once the client has
+    # closed, so stop on that too, or this loops forever (#2).
+    while True:
+        line = await reader.readline()
+        if not line:
+            return
+        if line in (b"\r\n", b"\n"):
+            break
+
+    request_str = request_line.decode('utf-8')
+    addr = writer.get_extra_info('peername')
+    print(f"Client connected from {addr}, request: {request_str.strip()}")
+
+    writer.write('HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n')
+
+    if "GET / " in request_str:
+        await writer.awrite(HTML_CONTENT)
+
+    elif "GET /on?code=" in request_str:
+        try:
+            song_number = protocol.parse_song_number(request_str.split('code=')[1].split(' ')[0])
+        except ValueError:
+            await writer.awrite("Error: Song Number must be 1 to 999.")
+        else:
+            if timer_active and timer_task:
+                print("New code entered while timer was active. Clearing top display first.")
+                timer_task.cancel()
+                clear_top()
+
+            print(f"Sending '{song_number}' to both displays...")
+            send_keypad(protocol.keypad_bytes(song_number))
+            uart1.write(protocol.top_frame(song_number))
+
+            print("Starting 7-minute timer.")
+            timer_active = True
+            timer_task = asyncio.create_task(manage_seven_minute_timer())
+
+            await writer.awrite(f"OK: Sent code {song_number} to display.")
+
+    elif "GET /off" in request_str:
+        print("Received OFF command. Stopping timer and clearing display.")
+        if timer_active and timer_task:
+            timer_task.cancel()
+            clear_top()
+
+        timer_active = False
+        send_keypad(protocol.KEYPAD_CLEAR)
+        await writer.awrite("OK: Sent CLEAR command.")
+
+    else:
+        writer.write('HTTP/1.0 404 Not Found\r\n\r\n')
+        await writer.awrite("Not Found")
 
 async def main():
     """Main asynchronous function to set up and run all tasks."""
