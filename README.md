@@ -64,6 +64,7 @@ These firmware facts come from reading WIZnet's source and haven't been tested o
 | `src/protocol.py` | Song Number → UART1 bytes. Pure, so it runs and is tested on a laptop. |
 | `src/index.html` | The phone keypad page. |
 | `tests/` | Tests for `protocol.py`. |
+| `tests/handler_harness/` | Interim test of the web request handler with real sockets, run by hand ([#18](https://github.com/oalc-mtka/hymn-display-remote-keypad/issues/18)). |
 
 ### Tests
 
