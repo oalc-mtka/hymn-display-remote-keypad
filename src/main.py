@@ -1,3 +1,4 @@
+import _thread
 import machine
 import network
 import time
@@ -13,8 +14,8 @@ PIN_SCK = 18
 PIN_MOSI = 19
 PIN_RST = 20
 
-def init_ethernet():
-    # Setup SPI and Network
+def create_nic():
+    """Sets up SPI and the W6100 driver. Does not touch the network yet."""
     spi = machine.SPI(
         SPI_NUM,
         baudrate=20000000,
@@ -36,16 +37,29 @@ def init_ethernet():
         pass
 
     nic.active(True)
-    nic.ifconfig('dhcp')
-
-    print("Connecting to network...")
-    while not nic.isconnected():
-        if nic.ifconfig()[0] != '0.0.0.0':
-            break
-        time.sleep(1)
-
-    print("Connected! IP Address:", nic.ifconfig()[0])
     return nic
+
+async def connect_ethernet(nic):
+    """Waits for an IP address from DHCP. Waits forever if no cable is plugged in.
+
+    The driver's DHCP call may block for seconds and raise when nothing
+    answers. That stalls this asyncio loop, but not the UART relay, which
+    runs on the other core.
+    """
+    print("Connecting to network...")
+    while True:
+        try:
+            nic.ifconfig('dhcp')
+        except Exception as e:
+            print(f"DHCP failed: {e}. Retrying in 5 s...")
+            await asyncio.sleep(5)
+            continue
+        for _ in range(30):
+            if nic.isconnected() or nic.ifconfig()[0] != '0.0.0.0':
+                print("Connected! IP Address:", nic.ifconfig()[0])
+                return
+            await asyncio.sleep(1)
+        # No address after 30 s: ask DHCP again (e.g. the cable was plugged in late).
 
 # ========================================================
 # HYMN DISPLAY WEB APP (ported from main_wifi.py)
@@ -61,15 +75,23 @@ uart0 = machine.UART(0, baudrate=9600, rx=machine.Pin(1), invert=machine.UART.IN
 # We will only use the TX pin.
 uart1 = machine.UART(1, baudrate=9600, tx=machine.Pin(4), rx=machine.Pin(5), invert=machine.UART.INV_TX | machine.UART.INV_RX)
 
+# UART1 is written from both cores (relay on core 1, web app on core 0).
+# The lock keeps one write's bytes together, so a frame is never interleaved.
+uart1_lock = _thread.allocate_lock()
+
+def uart1_write(data):
+    with uart1_lock:
+        uart1.write(data)
+
 def send_keypad(codes):
     """Sends keypad codes over UART1 one byte at a time, 50 ms apart."""
     for code in codes:
-        uart1.write(bytes([code]))
+        uart1_write(bytes([code]))
         time.sleep_ms(50) # Synchronous sleep is fine for this specific action
 
 def clear_top():
     print("Sending clearTop() sequence...")
-    uart1.write(protocol.CLEAR_TOP)
+    uart1_write(protocol.CLEAR_TOP)
 
 
 # --- Global State ---
@@ -92,18 +114,23 @@ async def manage_seven_minute_timer():
     clear_top()
     timer_active = False
 
-async def uart_relayer():
-    """A non-blocking task to relay data from UART0 to UART1."""
-    print("UART relayer started.")
-    sreader = asyncio.StreamReader(uart0)
+def uart_relay_loop():
+    """Relays UART0 to UART1 forever. Runs on core 1 via _thread.
+
+    It runs on its own core so nothing on core 0 (blocking network calls,
+    DHCP, web requests) can delay or drop relayed bytes. No print() per byte:
+    it is slow and adds lag.
+    """
+    buf = bytearray(64)
+    mv = memoryview(buf)
     while True:
-        # Wait for any data to arrive on UART0
-        data = await sreader.read(1) # Read one byte at a time
-        if data:
-            print(f"Relaying byte from UART0 to UART1: {data}")
-            uart1.write(data)
-            # The 50ms delay is not needed here as it was for debouncing web inputs.
-            # The physical keypad is already debounced by its own firmware.
+        n = uart0.any()
+        if n:
+            n = uart0.readinto(buf, min(n, len(buf)))
+            if n:
+                uart1_write(mv[:n])
+        else:
+            time.sleep_ms(1)
 
 # Deadline for a whole web request: reading it, acting on it and writing the
 # response. A phone on the LAN sends its request in milliseconds. Without a
@@ -168,7 +195,7 @@ async def serve_web_request(reader, writer):
 
             print(f"Sending '{song_number}' to both displays...")
             send_keypad(protocol.keypad_bytes(song_number))
-            uart1.write(protocol.top_frame(song_number))
+            uart1_write(protocol.top_frame(song_number))
 
             print("Starting 7-minute timer.")
             timer_active = True
@@ -190,26 +217,31 @@ async def serve_web_request(reader, writer):
         writer.write('HTTP/1.0 404 Not Found\r\n\r\n')
         await writer.awrite("Not Found")
 
-async def main():
-    """Main asynchronous function to set up and run all tasks."""
+async def start_network():
+    """Brings up Ethernet, then the web server. Retries until it succeeds."""
     # CRITICAL DELAY: Gives power rails, router ports, and hardware time to stabilize on dead standalone boots
     print("Standalone engine booting... Stabilizing rails...")
-    time.sleep(3)
+    await asyncio.sleep(3)
 
-    # Execute network deployment
-    nic_interface = init_ethernet()
-    if not nic_interface:
-        print("Failed to start Ethernet. Halting.")
-        return
+    while True:
+        try:
+            nic = create_nic()
+            break
+        except Exception as e:
+            print(f"Ethernet setup failed: {e}. Retrying in 5 s...")
+            await asyncio.sleep(5)
+
+    await connect_ethernet(nic)
 
     print("Starting web server...")
-    # Start the UART relayer task
-    asyncio.create_task(uart_relayer())
-    # Start the web server
     await asyncio.start_server(handle_web_request, '0.0.0.0', 80)
 
     print("\n🚀 Web Server Active!")
     print("👉 Control Dashboard URL: http://hymn/")
+
+async def main():
+    """Main asynchronous function to set up and run all tasks."""
+    asyncio.create_task(start_network())
 
     # Keep the main task running forever
     while True:
@@ -218,6 +250,10 @@ async def main():
 # ========================================================
 # RUN APPLICATION LAUNCH ENGINE
 # ========================================================
+# Start the UART relay first, on core 1: it must not depend on the network.
+_thread.start_new_thread(uart_relay_loop, ())
+print("UART relay started on core 1.")
+
 try:
     asyncio.run(main())
 except KeyboardInterrupt:
